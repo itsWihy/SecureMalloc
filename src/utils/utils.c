@@ -14,8 +14,9 @@ size_t max(const size_t a, const size_t b) {
     return a > b ? a : b;
 }
 
-size_t compute_cookie(const size_t secret, const size_t value) {
-    return secret ^ value;
+size_t compute_cookie(const siphash_key key, const size_t addr, const size_t size) {
+    const uint64_t tag = siphash13_2x64(key, addr, size);
+    return tag != 0 ? (size_t)tag : 1; //0 for no cookie...
 }
 
 void hexdump(void *ptr, size_t size) {

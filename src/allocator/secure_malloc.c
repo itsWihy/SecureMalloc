@@ -4,7 +4,7 @@
  * Sorted chunk layout:
  * prev size
  * size | flags
- * COOKIE <--- GLOBAL SECRET ^ CHUNK ADDRESS
+ * COOKIE <--- SipHash-1-3(heap_key, CHUNK ADDRESS, CHUNK SIZE), never 0
  * ......
  * Middle of chunk: prev ptr
  *                  next ptr
@@ -14,7 +14,10 @@
  * Tcache:
  * - PREV SIZE
  * - SIZE | PREVINUSE always ON in tcache. Never coalesce tcache!
- * - COOKIE <-- SECRET ^ GLOBAL SECRET ^ CHUNK ADDRESS
+ * - COOKIE <-- SipHash-1-3(heap_key, CHUNK ADDRESS, CHUNK SIZE), never 0
+ *              Keyed PRF, not a XOR: leaking a cookie does not leak the key,
+ *              and the cookie can't be replayed at another address/size.
+ *              0 means the chunk is IN USE (no cookie present).
  * - ....
  * - NEXT
  * - ....
@@ -63,7 +66,9 @@ typedef struct {
 } tcache_perthread_struct;
 
 static __thread tcache_perthread_struct tcache;
-static size_t secret = 0;
+
+//128-bit SipHash key.
+static siphash_key heap_key = {0};
 
 #define ALIGN16(x) (((x) + 0xF) & ~((size_t)0xF))
 
@@ -93,7 +98,7 @@ static pthread_mutex_t heap_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void initialization() {
     heap_start_address = sbrk(0);
-    getrandom(&secret, sizeof(secret), 0);
+    getrandom(&heap_key, sizeof(heap_key), 0)
 }
 
 void *locked_malloc(size_t total_size, size_t page_aligned_size);
@@ -152,7 +157,7 @@ void secure_free(void *ptr) {
 
     if (IS_MMAPED(raw_size)) {
         pthread_mutex_lock(&heap_lock);
-        mmap_free(ptr, total_size, secret);
+        mmap_free(ptr, total_size, heap_key);
         pthread_mutex_unlock(&heap_lock);
         return;
     }
@@ -166,7 +171,7 @@ void secure_free(void *ptr) {
         die("Double free detected");
     pthread_mutex_unlock(&heap_lock);
 
-    const size_t cookie = compute_cookie(secret, (size_t)chunk);
+    const size_t cookie = compute_cookie(heap_key, (size_t)chunk, total_size);
     if (chunk->cookie == cookie)
         die("Double free on cookie detected..");
 
@@ -205,7 +210,7 @@ void set_next_tcache(const size_t idx, const size_t value) {
 }
 
 void handle_cookie_tcache(chunk_entry *tcache_chunk) {
-    if (tcache_chunk->cookie != compute_cookie(secret, (size_t)tcache_chunk))
+    if (tcache_chunk->cookie != compute_cookie(heap_key, (size_t)tcache_chunk, CHUNK_SIZE(tcache_chunk)))
         die("Wrong tcache cookie.. possible overwrite?");
     tcache_chunk->cookie = 0;
 }
@@ -284,7 +289,8 @@ static void* sorted_allocate(const size_t total_size) {
         return NULL;
 
     //validate best_chunk cookie & delete it.
-    if (best_chunk->cookie != compute_cookie(secret, (size_t)best_chunk))
+    //Must run BEFORE the split below changes best_chunk's size, which the cookie binds.
+    if (best_chunk->cookie != compute_cookie(heap_key, (size_t)best_chunk, CHUNK_SIZE(best_chunk)))
         die("Wrong cookie!! Possible overwrite.");
     best_chunk->cookie = 0;
 
@@ -334,7 +340,8 @@ void sorted_unlink(chunk_entry *chunk) {
     //Check that prev's next == chunk && next's prev == chunk. Also verify their cookies at that.
     if ((prev != NULL && get_next_sorted(prev) != chunk) || (next != NULL && get_prev_sorted(next) != chunk))
         die("Corrupt sorted list!");
-    if ((prev != NULL && prev->cookie != compute_cookie(secret, (size_t)prev)) || (next != NULL && next->cookie != compute_cookie(secret, (size_t)next)))
+    if ((prev != NULL && prev->cookie != compute_cookie(heap_key, (size_t)prev, CHUNK_SIZE(prev))) ||
+        (next != NULL && next->cookie != compute_cookie(heap_key, (size_t)next, CHUNK_SIZE(next))))
         die("Bad next/prev chunks...");
 
     if (prev != NULL) set_next_sorted(prev, (size_t)next);
@@ -353,9 +360,8 @@ void sorted_insert(chunk_entry *new_chunk) {
     //3 cases.            A > target > B
     //                    A > target > null
     //                    target > A > B
-    new_chunk->cookie = compute_cookie(secret, (size_t)new_chunk);
-
     const size_t new_size = CHUNK_SIZE(new_chunk);
+    new_chunk->cookie = compute_cookie(heap_key, (size_t)new_chunk, new_size);
 
     //set next prevsize, previnuse, etc.
     chunk_entry* next_physical = (chunk_entry*)((char*)new_chunk + new_size);
@@ -402,7 +408,7 @@ void sorted_insert(chunk_entry *new_chunk) {
 
 void * locked_malloc(const size_t total_size, const size_t page_aligned_size) {
     if (page_aligned_size > MMAP_THRESHOLD)
-        return mmap_allocate(page_aligned_size, secret);
+        return mmap_allocate(page_aligned_size, heap_key);
 
     //Sorted check!
     if (sorted_head != NULL) {

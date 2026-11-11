@@ -10,4 +10,6 @@ add_executable(SecureMalloc src/main.c
         src/utils/utils.h
         src/allocator/mmap_helper.c
         src/allocator/mmap_helper.h
+        src/utils/siphash.c
+        src/utils/siphash.h
 )
