@@ -19,7 +19,21 @@ int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stdin, NULL, _IONBF, 0); //so printf in allocator doesnt cause issues.
 
-    // printf("Free leak: %llx", sbrk(0));
+    void* ptrs[10];
+
+    for (int i = 0; i < 10; ++i) {
+        ptrs[i] = secure_malloc(0x50);
+    }
+
+    for (int i = 0; i < 10; i++) {
+        secure_free(ptrs[i]);
+    }
+
+    secure_free(ptrs[0]);
+
+    return 0;
+
+
 
     interactive_repl();
 

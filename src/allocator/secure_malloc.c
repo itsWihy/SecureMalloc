@@ -166,12 +166,13 @@ void secure_free(void *ptr) {
         die("Double free detected");
     pthread_mutex_unlock(&heap_lock);
 
+    const size_t cookie = secret ^ (size_t)chunk;
+    if (chunk->cookie == cookie)
+        die("Double free on cookie detected..");
+
     //free to tcache
     if (tcache_bin_index < TCACHE_BINS && tcache.bin_counts[tcache_bin_index] < MAX_CHUNKS_PER_BIN) {
         // If cookie is already present, THIS CHUNK IS FREE! DOUBLE FREE OCCURED!
-        const size_t cookie = secret ^ (size_t)chunk;
-        if (chunk->cookie == cookie)
-            die("Double free on tcache detected..");
 
         void *present_tcache_chunk = tcache.entries[tcache_bin_index];
 
