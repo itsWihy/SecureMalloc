@@ -98,7 +98,7 @@ static pthread_mutex_t heap_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void initialization() {
     heap_start_address = sbrk(0);
-    getrandom(&heap_key, sizeof(heap_key), 0)
+    getrandom(&heap_key, sizeof(heap_key), 0);
 }
 
 void *locked_malloc(size_t total_size, size_t page_aligned_size);
