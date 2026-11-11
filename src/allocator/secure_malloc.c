@@ -166,14 +166,13 @@ void secure_free(void *ptr) {
         die("Double free detected");
     pthread_mutex_unlock(&heap_lock);
 
-    const size_t cookie = secret ^ (size_t)chunk;
+    const size_t cookie = compute_cookie(secret, (size_t)chunk);
     if (chunk->cookie == cookie)
         die("Double free on cookie detected..");
 
     //free to tcache
     if (tcache_bin_index < TCACHE_BINS && tcache.bin_counts[tcache_bin_index] < MAX_CHUNKS_PER_BIN) {
         // If cookie is already present, THIS CHUNK IS FREE! DOUBLE FREE OCCURED!
-
         void *present_tcache_chunk = tcache.entries[tcache_bin_index];
 
         //link new chunk to tcache.
@@ -206,7 +205,7 @@ void set_next_tcache(const size_t idx, const size_t value) {
 }
 
 void handle_cookie_tcache(chunk_entry *tcache_chunk) {
-    if (tcache_chunk->cookie != (secret ^ (size_t)tcache_chunk))
+    if (tcache_chunk->cookie != compute_cookie(secret, (size_t)tcache_chunk))
         die("Wrong tcache cookie.. possible overwrite?");
     tcache_chunk->cookie = 0;
 }
@@ -285,7 +284,7 @@ static void* sorted_allocate(const size_t total_size) {
         return NULL;
 
     //validate best_chunk cookie & delete it.
-    if (best_chunk->cookie != (secret ^ (size_t)best_chunk))
+    if (best_chunk->cookie != compute_cookie(secret, (size_t)best_chunk))
         die("Wrong cookie!! Possible overwrite.");
     best_chunk->cookie = 0;
 
@@ -335,7 +334,7 @@ void sorted_unlink(chunk_entry *chunk) {
     //Check that prev's next == chunk && next's prev == chunk. Also verify their cookies at that.
     if ((prev != NULL && get_next_sorted(prev) != chunk) || (next != NULL && get_prev_sorted(next) != chunk))
         die("Corrupt sorted list!");
-    if ((prev != NULL && prev->cookie != (secret ^ (size_t)prev)) || (next != NULL && next->cookie != (secret ^ (size_t)next)))
+    if ((prev != NULL && prev->cookie != compute_cookie(secret, (size_t)prev)) || (next != NULL && next->cookie != compute_cookie(secret, (size_t)next)))
         die("Bad next/prev chunks...");
 
     if (prev != NULL) set_next_sorted(prev, (size_t)next);
@@ -354,7 +353,7 @@ void sorted_insert(chunk_entry *new_chunk) {
     //3 cases.            A > target > B
     //                    A > target > null
     //                    target > A > B
-    new_chunk->cookie = secret ^ (size_t)new_chunk;
+    new_chunk->cookie = compute_cookie(secret, (size_t)new_chunk);
 
     const size_t new_size = CHUNK_SIZE(new_chunk);
 

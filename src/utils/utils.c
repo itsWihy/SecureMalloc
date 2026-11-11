@@ -14,6 +14,10 @@ size_t max(const size_t a, const size_t b) {
     return a > b ? a : b;
 }
 
+size_t compute_cookie(const size_t secret, const size_t value) {
+    return secret ^ value;
+}
+
 void hexdump(void *ptr, size_t size) {
     const __uint8_t *bytes = ptr;
 
