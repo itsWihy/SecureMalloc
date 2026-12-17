@@ -145,6 +145,8 @@ void secure_free(void *ptr) {
     if (ptr == NULL) return;
     if ((size_t)ptr & 0xF) die("Pointer not aligned");
 
+    pthread_mutex_lock(&heap_lock);
+
     const size_t raw_size = ((size_t *) ptr - 1)[0];
     const size_t total_size = raw_size & ~FLAG_MASK;
     const size_t tcache_bin_index = CHUNK_SIZE_TO_IDX(total_size);
@@ -156,28 +158,28 @@ void secure_free(void *ptr) {
         die("Corrupt chunk detected");
 
     if (IS_MMAPED(raw_size)) {
-        pthread_mutex_lock(&heap_lock);
         mmap_free(ptr, total_size, heap_key);
         pthread_mutex_unlock(&heap_lock);
         return;
     }
 
-    pthread_mutex_lock(&heap_lock); //Avoid race reading of heap_start, etc.
-    if ((void*)chunk < heap_start_address || (char*)chunk + total_size > (char*)heap_end_address)
+    if ((void*)chunk < heap_start_address || (char*)chunk + total_size > (char*)heap_end_address) 
         die("Chunk out of bounds !");
 
     //Check for double free...
     if (((void*)next_physical < heap_end_address && !IS_PREVINUSE(next_physical->size)) || (is_last_chunk(chunk) && last_chunk_is_free == 1))
         die("Double free detected");
-    pthread_mutex_unlock(&heap_lock);
 
+    if (((void*)next_physical < heap_end_address) && (next_physical->prev_size) != CHUNK_SIZE(chunk))
+        die("Invalid chunk length detected.");
+
+    // If cookie is already present, THIS CHUNK IS FREE! DOUBLE FREE OCCURED!
     const size_t cookie = compute_cookie(heap_key, (size_t)chunk, total_size);
     if (chunk->cookie == cookie)
         die("Double free on cookie detected..");
 
     //free to tcache
     if (tcache_bin_index < TCACHE_BINS && tcache.bin_counts[tcache_bin_index] < MAX_CHUNKS_PER_BIN) {
-        // If cookie is already present, THIS CHUNK IS FREE! DOUBLE FREE OCCURED!
         void *present_tcache_chunk = tcache.entries[tcache_bin_index];
 
         //link new chunk to tcache.
@@ -186,10 +188,11 @@ void secure_free(void *ptr) {
 
         set_next_tcache(tcache_bin_index, (size_t) present_tcache_chunk);
         chunk->cookie = cookie;
+
+        pthread_mutex_unlock(&heap_lock);
         return;
     }
 
-    pthread_mutex_lock(&heap_lock);
     //Free to sorted && Try coalescing
     sorted_insert(chunk);
     sorted_coalesce(chunk);
